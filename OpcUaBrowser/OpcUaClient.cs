@@ -19,7 +19,7 @@ public record OpcUaNode(
 public class OpcUaClient : IDisposable
 {
     private Session? _session;
-    private ApplicationConfiguration? _config;
+    private ApplicationInstance? _application;
 
     public bool IsConnected => _session?.Connected ?? false;
     public string? ServerUrl { get; private set; }
@@ -34,17 +34,113 @@ public class OpcUaClient : IDisposable
             await DisconnectAsync();
         }
 
-        _config = await CreateConfigurationAsync();
+        // Initialize the application instance (this properly initializes the SDK)
+        _application = new ApplicationInstance
+        {
+            ApplicationName = "OpcUaBrowser",
+            ApplicationType = ApplicationType.Client,
+            ConfigSectionName = "OpcUaBrowser"
+        };
 
+        // Build configuration programmatically
+        var config = new ApplicationConfiguration
+        {
+            ApplicationName = "OpcUaBrowser",
+            ApplicationType = ApplicationType.Client,
+            ApplicationUri = Utils.Format("urn:{0}:OpcUaBrowser", System.Net.Dns.GetHostName()),
+            ProductUri = "urn:OpcUaBrowser",
+            SecurityConfiguration = new SecurityConfiguration
+            {
+                ApplicationCertificate = new CertificateIdentifier
+                {
+                    StoreType = CertificateStoreType.Directory,
+                    StorePath = Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                        "OpcUaBrowser", "pki", "own"),
+                    SubjectName = "CN=OpcUaBrowser, O=OpcUaBrowser, DC=" + System.Net.Dns.GetHostName()
+                },
+                TrustedIssuerCertificates = new CertificateTrustList
+                {
+                    StoreType = CertificateStoreType.Directory,
+                    StorePath = Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                        "OpcUaBrowser", "pki", "issuer")
+                },
+                TrustedPeerCertificates = new CertificateTrustList
+                {
+                    StoreType = CertificateStoreType.Directory,
+                    StorePath = Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                        "OpcUaBrowser", "pki", "trusted")
+                },
+                RejectedCertificateStore = new CertificateTrustList
+                {
+                    StoreType = CertificateStoreType.Directory,
+                    StorePath = Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                        "OpcUaBrowser", "pki", "rejected")
+                },
+                AutoAcceptUntrustedCertificates = true,
+                AddAppCertToTrustedStore = true,
+                RejectSHA1SignedCertificates = false,
+                MinimumCertificateKeySize = 1024
+            },
+            TransportConfigurations = new TransportConfigurationCollection(),
+            TransportQuotas = new TransportQuotas
+            {
+                OperationTimeout = 15000,
+                MaxStringLength = 1048576,
+                MaxByteStringLength = 1048576,
+                MaxArrayLength = 65535,
+                MaxMessageSize = 4194304,
+                MaxBufferSize = 65535,
+                ChannelLifetime = 300000,
+                SecurityTokenLifetime = 3600000
+            },
+            ClientConfiguration = new ClientConfiguration
+            {
+                DefaultSessionTimeout = 60000,
+                WellKnownDiscoveryUrls = new StringCollection
+                {
+                    "opc.tcp://{0}:4840",
+                    "http://{0}:52601/UADiscovery",
+                    "http://{0}/UADiscovery/Default.svc"
+                }
+            },
+            TraceConfiguration = new TraceConfiguration()
+        };
+
+        // Set and validate the configuration
+        _application.ApplicationConfiguration = config;
+        await config.Validate(ApplicationType.Client);
+
+        // Check application certificate
+        var hasAppCertificate = await _application.CheckApplicationInstanceCertificate(
+            silent: true,
+            minimumKeySize: 0);
+
+        if (!hasAppCertificate)
+        {
+            throw new Exception("Application certificate could not be created or found.");
+        }
+
+        // Set up certificate validation callback to auto-accept
+        config.CertificateValidator.CertificateValidation += (sender, e) =>
+        {
+            e.Accept = true;
+        };
+
+        // Select endpoint (without security for simplicity)
         var selectedEndpoint = CoreClientUtils.SelectEndpoint(endpointUrl, useSecurity: false);
-        var endpointConfiguration = EndpointConfiguration.Create(_config);
+        var endpointConfiguration = EndpointConfiguration.Create(config);
         var endpoint = new ConfiguredEndpoint(null, selectedEndpoint, endpointConfiguration);
 
+        // Create session
         _session = await Session.Create(
-            _config,
+            config,
             endpoint,
             false,
-            "OpcUaBrowser",
+            "OpcUaBrowser Session",
             60000,
             new UserIdentity(new AnonymousIdentityToken()),
             null);
@@ -143,29 +239,6 @@ public class OpcUaClient : IDisposable
 
         var value = _session.ReadValue(nodeId);
         return value.Value;
-    }
-
-    private static async Task<ApplicationConfiguration> CreateConfigurationAsync()
-    {
-        var config = new ApplicationConfiguration
-        {
-            ApplicationName = "OpcUaBrowser",
-            ApplicationType = ApplicationType.Client,
-            ApplicationUri = "urn:OpcUaBrowser",
-            SecurityConfiguration = new SecurityConfiguration
-            {
-                ApplicationCertificate = new CertificateIdentifier(),
-                AutoAcceptUntrustedCertificates = true,
-                AddAppCertToTrustedStore = false
-            },
-            TransportConfigurations = new TransportConfigurationCollection(),
-            TransportQuotas = new TransportQuotas { OperationTimeout = 15000 },
-            ClientConfiguration = new ClientConfiguration { DefaultSessionTimeout = 60000 }
-        };
-
-        await config.Validate(ApplicationType.Client);
-        
-        return config;
     }
 
     public void Dispose()
