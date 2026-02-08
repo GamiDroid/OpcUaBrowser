@@ -15,6 +15,26 @@ public class ConsoleReader
     }
 
     /// <summary>
+    /// Safely set cursor position with bounds checking
+    /// </summary>
+    private static bool SafeSetCursorPosition(int left, int top)
+    {
+        try
+        {
+            if (left < 0 || top < 0 || left >= Console.BufferWidth || top >= Console.BufferHeight)
+            {
+                return false;
+            }
+            Console.SetCursorPosition(left, top);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Read a line with tab-completion and history support
     /// </summary>
     public string? ReadLine(int promptEndPosition = 0)
@@ -73,7 +93,7 @@ public class ConsoleReader
                     if (cursorPos > 0)
                     {
                         cursorPos--;
-                        Console.SetCursorPosition(lineStartLeft + cursorPos, lineStartTop);
+                        SafeSetCursorPosition(lineStartLeft + cursorPos, lineStartTop);
                     }
                     ResetCompletion(ref completionIndex, ref completions);
                     break;
@@ -82,20 +102,20 @@ public class ConsoleReader
                     if (cursorPos < buffer.Count)
                     {
                         cursorPos++;
-                        Console.SetCursorPosition(lineStartLeft + cursorPos, lineStartTop);
+                        SafeSetCursorPosition(lineStartLeft + cursorPos, lineStartTop);
                     }
                     ResetCompletion(ref completionIndex, ref completions);
                     break;
 
                 case ConsoleKey.Home:
                     cursorPos = 0;
-                    Console.SetCursorPosition(lineStartLeft, lineStartTop);
+                    SafeSetCursorPosition(lineStartLeft, lineStartTop);
                     ResetCompletion(ref completionIndex, ref completions);
                     break;
 
                 case ConsoleKey.End:
                     cursorPos = buffer.Count;
-                    Console.SetCursorPosition(lineStartLeft + cursorPos, lineStartTop);
+                    SafeSetCursorPosition(lineStartLeft + cursorPos, lineStartTop);
                     ResetCompletion(ref completionIndex, ref completions);
                     break;
 
@@ -196,8 +216,12 @@ public class ConsoleReader
 
     private static void ShowCompletionHint(List<string> completions, int currentIndex, int lineStartLeft, int lineStartTop, int bufferLength)
     {
-        // Move to line below input
-        Console.SetCursorPosition(0, lineStartTop + 1);
+        // Check if we have space to show hints below the input line
+        if (lineStartTop + 1 >= Console.BufferHeight || !SafeSetCursorPosition(0, lineStartTop + 1))
+        {
+            return;
+        }
+        
         Console.ForegroundColor = ConsoleColor.DarkGray;
         
         for (var i = 0; i < Math.Min(completions.Count, 10); i++) // Limit shown completions
@@ -230,19 +254,16 @@ public class ConsoleReader
         }
 
         // Move cursor back to input line
-        Console.SetCursorPosition(lineStartLeft + bufferLength, lineStartTop);
+        SafeSetCursorPosition(lineStartLeft + bufferLength, lineStartTop);
     }
 
     private static void ClearCompletionHint(int lineStartLeft, int lineStartTop, int bufferLength)
     {
-        var currentTop = Console.CursorTop;
-        
-        // Only clear if there's a line below
-        if (lineStartTop + 1 < Console.BufferHeight)
+        // Only clear if there's a line below within buffer bounds
+        if (lineStartTop + 1 < Console.BufferHeight && SafeSetCursorPosition(0, lineStartTop + 1))
         {
-            Console.SetCursorPosition(0, lineStartTop + 1);
             Console.Write(new string(' ', Console.WindowWidth - 1));
-            Console.SetCursorPosition(lineStartLeft + bufferLength, lineStartTop);
+            SafeSetCursorPosition(lineStartLeft + bufferLength, lineStartTop);
         }
     }
 
@@ -270,8 +291,10 @@ public class ConsoleReader
         cursorPos = buffer.Count;
         
         // Clear any extra characters from previous longer content
-        Console.SetCursorPosition(lineStartLeft, lineStartTop);
-        Console.Write(new string(' ', Math.Max(previousLength, buffer.Count) + 1));
+        if (SafeSetCursorPosition(lineStartLeft, lineStartTop))
+        {
+            Console.Write(new string(' ', Math.Max(previousLength, buffer.Count) + 1));
+        }
         
         RedrawLine(buffer, cursorPos, lineStartLeft, lineStartTop);
     }
@@ -284,7 +307,10 @@ public class ConsoleReader
 
     private static void RedrawLine(List<char> buffer, int cursorPos, int lineStartLeft, int lineStartTop)
     {
-        Console.SetCursorPosition(lineStartLeft, lineStartTop);
+        if (!SafeSetCursorPosition(lineStartLeft, lineStartTop))
+        {
+            return;
+        }
         
         var line = new string([.. buffer]);
         Console.Write(line);
@@ -297,6 +323,6 @@ public class ConsoleReader
         }
         
         // Position cursor
-        Console.SetCursorPosition(lineStartLeft + cursorPos, lineStartTop);
+        SafeSetCursorPosition(lineStartLeft + cursorPos, lineStartTop);
     }
 }
