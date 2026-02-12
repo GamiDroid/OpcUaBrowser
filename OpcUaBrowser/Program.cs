@@ -1,4 +1,4 @@
 ﻿using OpcUaBrowser;
 
-var app = new ConsoleApp();
+var app = new ConsoleApp(args);
 await app.RunAsync();

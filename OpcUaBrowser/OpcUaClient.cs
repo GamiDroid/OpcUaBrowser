@@ -120,15 +120,63 @@ public class OpcUaClient : IDisposable
 
         var nodes = new List<OpcUaNode>();
 
-        if (results != null && results.Count > 0 && results[0].References != null)
+        if (results != null && results.Count > 0)
         {
-            foreach (var reference in results[0].References)
+            var result = results[0];
+            
+            // Check for errors
+            if (StatusCode.IsBad(result.StatusCode))
             {
-                nodes.Add(new OpcUaNode(
-                    reference.DisplayName.Text,
-                    ExpandedNodeId.ToNodeId(reference.NodeId, _session.NamespaceUris),
-                    reference.NodeClass,
-                    reference.BrowseName.ToString()));
+                throw new InvalidOperationException($"Browse failed: {result.StatusCode}");
+            }
+
+            if (result.References != null)
+            {
+                foreach (var reference in result.References)
+                {
+                    nodes.Add(new OpcUaNode(
+                        reference.DisplayName.Text,
+                        ExpandedNodeId.ToNodeId(reference.NodeId, _session.NamespaceUris),
+                        reference.NodeClass,
+                        reference.BrowseName.ToString()));
+                }
+            }
+
+            // Handle continuation point if there are more results
+            byte[]? continuationPoint = result.ContinuationPoint;
+            while (continuationPoint != null && continuationPoint.Length > 0)
+            {
+                var continuationPoints = new ByteStringCollection { continuationPoint };
+                
+                _session.BrowseNext(
+                    null,
+                    false,
+                    continuationPoints,
+                    out var nextResults,
+                    out _);
+
+                if (nextResults != null && nextResults.Count > 0)
+                {
+                    var nextResult = nextResults[0];
+                    
+                    if (nextResult.References != null)
+                    {
+                        foreach (var reference in nextResult.References)
+                        {
+                            nodes.Add(new OpcUaNode(
+                                reference.DisplayName.Text,
+                                ExpandedNodeId.ToNodeId(reference.NodeId, _session.NamespaceUris),
+                                reference.NodeClass,
+                                reference.BrowseName.ToString()));
+                        }
+                    }
+                    
+                    continuationPoint = nextResult.ContinuationPoint;
+                }
+                else
+                {
+                    break;
+                }
             }
         }
 
