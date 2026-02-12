@@ -12,15 +12,32 @@ public class ConsoleApp
     private NodePath? _nodePath;
     private bool _running = true;
     private int _promptEndPosition;
+    private readonly CliArguments _cliArgs;
 
-    public ConsoleApp()
+    public ConsoleApp(string[]? args = null)
     {
         _client = new OpcUaClient();
         _reader = new ConsoleReader(GetCompletions);
+        _cliArgs = CliArgumentParser.Parse(args ?? []);
     }
 
     public async Task RunAsync()
     {
+        // Show help if requested
+        if (_cliArgs.ShowHelp)
+        {
+            CliArgumentParser.PrintUsage();
+            return;
+        }
+
+        // Non-interactive mode: execute single command from CLI
+        if (!_cliArgs.IsInteractive)
+        {
+            await RunNonInteractiveAsync();
+            return;
+        }
+
+        // Interactive mode: REPL loop
         PrintWelcome();
 
         while (_running)
@@ -597,5 +614,268 @@ Navigation Examples:
   cd /                          Go to root
   ls Objects                    List nodes in Objects without navigating
 ");
+
+    }
+
+    /// <summary>
+    /// Run commands from command-line arguments (non-interactive mode)
+    /// </summary>
+    private async Task RunNonInteractiveAsync()
+    {
+        try
+        {
+            // Connect to server if specified
+            if (!string.IsNullOrEmpty(_cliArgs.ServerUrl))
+            {
+                await _client.ConnectAsync(_cliArgs.ServerUrl);
+                _nodePath = new NodePath(_client);
+            }
+            else if (_cliArgs.Command != "help")
+            {
+                Console.ForegroundColor = ConsoleColor.Red;
+                Console.WriteLine("Error: --server option is required for non-interactive mode");
+                Console.ResetColor();
+                Console.WriteLine();
+                CliArgumentParser.PrintUsage();
+                Environment.ExitCode = 1;
+                return;
+            }
+
+            // Execute the command
+            await ExecuteCliCommandAsync();
+        }
+        catch (Exception ex)
+        {
+            Console.ForegroundColor = ConsoleColor.Red;
+            Console.WriteLine($"Error: {ex.Message}");
+            Console.ResetColor();
+            Environment.ExitCode = 1;
+        }
+        finally
+        {
+            if (_client.IsConnected)
+            {
+                await _client.DisconnectAsync();
+            }
+            _client.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Execute command from CLI arguments
+    /// </summary>
+    private async Task ExecuteCliCommandAsync()
+    {
+        if (string.IsNullOrEmpty(_cliArgs.Command))
+        {
+            return;
+        }
+
+        // Navigate to path if specified
+        if (!string.IsNullOrEmpty(_cliArgs.Path) && _nodePath != null)
+        {
+            // For commands that need navigation, navigate first
+            if (_cliArgs.Command is "export" or "read" or "cat")
+            {
+                // Path might be to a specific node, handle in command
+            }
+            else
+            {
+                // Navigate to the path for ls, tree, etc.
+                if (!_nodePath.NavigateTo(_cliArgs.Path))
+                {
+                    throw new InvalidOperationException($"Path not found: {_cliArgs.Path}");
+                }
+            }
+        }
+
+        switch (_cliArgs.Command)
+        {
+            case "export":
+                await ExecuteExportAsync();
+                break;
+
+            case "read":
+            case "cat":
+                ExecuteRead();
+                break;
+
+            case "ls":
+            case "dir":
+                ExecuteList();
+                break;
+
+            case "tree":
+                ExecuteTree();
+                break;
+
+            case "pwd":
+                ExecutePwd();
+                break;
+
+            default:
+                throw new InvalidOperationException($"Unknown command: {_cliArgs.Command}");
+        }
+    }
+
+    private async Task ExecuteExportAsync()
+    {
+        EnsureConnected();
+
+        var nodeId = _nodePath!.CurrentNodeId;
+        
+        // Navigate to path if specified
+        if (!string.IsNullOrEmpty(_cliArgs.Path))
+        {
+            var tempPath = new NodePath(_client);
+            if (!tempPath.NavigateTo(_cliArgs.Path))
+            {
+                throw new InvalidOperationException($"Path not found: {_cliArgs.Path}");
+            }
+            nodeId = tempPath.CurrentNodeId;
+        }
+
+        var filename = _cliArgs.OutputFile ?? "export.csv";
+        var nodes = _client.Browse(nodeId);
+
+        using var writer = new StreamWriter(filename);
+        writer.WriteLine("DisplayName,NodeClass,NodeId,BrowseName");
+
+        foreach (var node in nodes.OrderBy(n => n.DisplayName))
+        {
+            writer.WriteLine($"\"{node.DisplayName}\",\"{node.NodeClass}\",\"{node.NodeId}\",\"{node.BrowseName}\"");
+        }
+
+        Console.ForegroundColor = ConsoleColor.Green;
+        Console.WriteLine($"Exported {nodes.Count} nodes to {filename}");
+        Console.ResetColor();
+
+        await Task.CompletedTask;
+    }
+
+    private void ExecuteRead()
+    {
+        EnsureConnected();
+
+        if (string.IsNullOrEmpty(_cliArgs.Path))
+        {
+            throw new InvalidOperationException("Path argument is required for read command");
+        }
+
+        // Parse the path to get parent and node name
+        var pathParts = _cliArgs.Path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (pathParts.Length == 0)
+        {
+            throw new InvalidOperationException("Invalid path");
+        }
+
+        var nodeName = pathParts[^1];
+        var parentPath = pathParts.Length > 1 
+            ? string.Join('/', pathParts[..^1]) 
+            : string.Empty;
+
+        NodeId parentNodeId;
+        if (!string.IsNullOrEmpty(parentPath))
+        {
+            var tempPath = new NodePath(_client);
+            if (!tempPath.NavigateTo(parentPath))
+            {
+                throw new InvalidOperationException($"Path not found: {parentPath}");
+            }
+            parentNodeId = tempPath.CurrentNodeId;
+        }
+        else
+        {
+            parentNodeId = _nodePath!.CurrentNodeId;
+        }
+
+        var child = _client.FindChild(parentNodeId, nodeName) ?? throw new InvalidOperationException($"Node not found: {nodeName}");
+        if (child.NodeClass != NodeClass.Variable)
+        {
+            throw new InvalidOperationException($"Cannot read value: {nodeName} is not a variable node");
+        }
+
+        var value = _client.ReadValue(child.NodeId);
+        Console.WriteLine($"{child.DisplayName} = {value ?? "(null)"}");
+    }
+
+    private void ExecuteList()
+    {
+        EnsureConnected();
+
+        var nodeId = _nodePath!.CurrentNodeId;
+        
+        // Navigate to path if specified
+        if (!string.IsNullOrEmpty(_cliArgs.Path))
+        {
+            var tempPath = new NodePath(_client);
+            if (!tempPath.NavigateTo(_cliArgs.Path))
+            {
+                throw new InvalidOperationException($"Path not found: {_cliArgs.Path}");
+            }
+            nodeId = tempPath.CurrentNodeId;
+        }
+
+        var nodes = _client.Browse(nodeId);
+
+        if (nodes.Count == 0)
+        {
+            Console.WriteLine("(empty)");
+            return;
+        }
+
+        // Print header
+        Console.ForegroundColor = ConsoleColor.DarkGray;
+        Console.WriteLine($"{"Type",-12} {"Name",-40} {"NodeId"}");
+        Console.WriteLine(new string('-', 80));
+        Console.ResetColor();
+
+        foreach (var node in nodes.OrderBy(n => n.NodeClass).ThenBy(n => n.DisplayName))
+        {
+            var typeStr = GetNodeTypeString(node.NodeClass);
+            var color = GetNodeColor(node.NodeClass);
+
+            Console.ForegroundColor = color;
+            Console.Write($"{typeStr,-12} ");
+            Console.ResetColor();
+            Console.WriteLine($"{node.DisplayName,-40} {node.NodeId}");
+        }
+
+        Console.WriteLine();
+        Console.ForegroundColor = ConsoleColor.DarkGray;
+        Console.WriteLine($"Total: {nodes.Count} items");
+        Console.ResetColor();
+    }
+
+    private void ExecuteTree()
+    {
+        EnsureConnected();
+
+        var depth = _cliArgs.Depth ?? 2;
+        depth = Math.Min(depth, 10); // Limit depth to avoid huge trees
+
+        var nodeId = _nodePath!.CurrentNodeId;
+        var displayPath = _nodePath.CurrentPath;
+        
+        // Navigate to path if specified
+        if (!string.IsNullOrEmpty(_cliArgs.Path))
+        {
+            var tempPath = new NodePath(_client);
+            if (!tempPath.NavigateTo(_cliArgs.Path))
+            {
+                throw new InvalidOperationException($"Path not found: {_cliArgs.Path}");
+            }
+            nodeId = tempPath.CurrentNodeId;
+            displayPath = tempPath.CurrentPath;
+        }
+
+        Console.WriteLine(displayPath);
+        PrintTreeRecursive(nodeId, "", depth);
+    }
+
+    private void ExecutePwd()
+    {
+        EnsureConnected();
+        Console.WriteLine(_nodePath!.CurrentPath);
     }
 }
